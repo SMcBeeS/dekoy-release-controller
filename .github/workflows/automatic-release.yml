@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: '11,26,41,56 * * * *'
+    - cron: '3,13,23,33,43,53 * * * *'
 permissions: {}
 concurrency:
   group: dekoy-live-release
