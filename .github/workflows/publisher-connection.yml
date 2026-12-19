@@ -1,0 +1,42 @@
+name: Publisher connection check
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  read-public-release:
+    if: github.repository == 'SMcBeeS/dekoy-release-controller' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: publisher-test
+    steps:
+      - name: Require the App and installation identifiers
+        env:
+          DEKOY_APP_ID: ${{ vars.DEKOY_APP_ID }}
+          DEKOY_INSTALLATION_ID: ${{ vars.DEKOY_INSTALLATION_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$DEKOY_APP_ID" =~ ^[0-9]+$ && "$DEKOY_INSTALLATION_ID" =~ ^[0-9]+$ ]] || {
+            echo 'Set DEKOY_APP_ID and DEKOY_INSTALLATION_ID for the publisher-test environment.'
+            exit 1
+          }
+      - name: Request a read-only token for Dekoy only
+        id: app
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
+        with:
+          app-id: ${{ vars.DEKOY_APP_ID }}
+          private-key: ${{ secrets.DEKOY_PUBLISHER_APP_KEY }}
+          owner: hu-14hub
+          repositories: Dekoy
+          permission-contents: read
+      - name: Verify the installation and read its latest release
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ACTUAL_INSTALLATION_ID: ${{ steps.app.outputs.installation-id }}
+          EXPECTED_INSTALLATION_ID: ${{ vars.DEKOY_INSTALLATION_ID }}
+        run: |
+          set -euo pipefail
+          test "$ACTUAL_INSTALLATION_ID" = "$EXPECTED_INSTALLATION_ID"
+          repos="$(gh api installation/repositories --jq '[.total_count, .repositories[0].full_name] | @tsv')"
+          test "$repos" = $'1\thu-14hub/Dekoy'
+          gh api repos/hu-14hub/Dekoy/releases/latest --jq '"Read-only access verified; latest release: " + .tag_name'
+
