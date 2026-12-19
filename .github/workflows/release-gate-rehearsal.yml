@@ -1,0 +1,37 @@
+name: Private release gate rehearsal
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify-candidate:
+    if: github.repository == 'SMcBeeS/dekoy-release-controller' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check the exact source artifact provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=SMcBeeS/dekoy-release-controller
+          gh api "repos/$repo/actions/runs/50544862757" | jq -e '.id == 50544862757 and .repository.full_name == "SMcBeeS/dekoy-release-controller" and .conclusion == "success" and .path == ".github/workflows/windows-rehearsal.yml" and .head_branch == "main" and .head_sha == "402106c6e247b79b81ff96f6f9e7a9c3466b6cad"'
+          gh api "repos/$repo/actions/artifacts/17331894549" | jq -e '.id == 17331894549 and .workflow_run.id == 50544862757 and .name == "unsigned-private-rehearsal-50544862757" and .digest == "sha256:dd6520b9c181efd939707c2c2a9d3e558b64718bf6077fa9630b5a4ddb985c90" and .expired == false'
+      - name: Load the private verification script
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Download the exact unsigned artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          repository: SMcBeeS/dekoy-release-controller
+          run-id: 50544862757
+          artifact-ids: 17331894549
+          path: candidate
+      - name: Validate bytes and rehearse the release gate
+        run: node scripts/rehearse-release-gate.cjs
+
