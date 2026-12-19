@@ -9,23 +9,26 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check runner isolation and write an inert fixture
-        shell: powershell
+        shell: cmd
         run: |
-          $ErrorActionPreference = 'Stop'
-          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-          if ($identity.Name -notmatch '\\DekoyBuilder$') { throw 'Expected the dedicated DekoyBuilder Windows account' }
-          $principal = New-Object Security.Principal.WindowsPrincipal($identity)
-          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'The build account must not be an administrator' }
-          foreach($variable in @('AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_SESSION_TOKEN','AWS_WEB_IDENTITY_TOKEN_FILE','GH_TOKEN','GITHUB_TOKEN')) {
-            if(Test-Path "env:$variable") { throw "Unexpected credential variable: $variable" }
-          }
-          foreach($file in @('.aws/config','.aws/credentials','AppData/Roaming/GitHub CLI/hosts.yml')) {
-            if(Test-Path (Join-Path $env:USERPROFILE $file)) { throw "Unexpected local credential file in build account." }
-          }
-          $drop=Join-Path $env:RUNNER_TEMP ('dekoy-inert-handoff-'+$env:GITHUB_RUN_ID)
-          New-Item -ItemType Directory -Path $drop | Out-Null
-          Set-Content -LiteralPath (Join-Path $drop 'handoff.txt') -Value 'Dekoy build handoff fixture only' -Encoding ascii -NoNewline
-          "DEKOY_DROP=$drop" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          @echo off
+          if /I not "%USERNAME%"=="DekoyBuilder" exit /b 1
+          whoami /groups | findstr /C:"S-1-5-32-544" >nul
+          if not errorlevel 1 exit /b 1
+          if defined AWS_ACCESS_KEY_ID exit /b 1
+          if defined AWS_SECRET_ACCESS_KEY exit /b 1
+          if defined AWS_SESSION_TOKEN exit /b 1
+          if defined AWS_WEB_IDENTITY_TOKEN_FILE exit /b 1
+          if defined GH_TOKEN exit /b 1
+          if defined GITHUB_TOKEN exit /b 1
+          if exist "%USERPROFILE%\.aws\config" exit /b 1
+          if exist "%USERPROFILE%\.aws\credentials" exit /b 1
+          if exist "%APPDATA%\GitHub CLI\hosts.yml" exit /b 1
+          if exist "F:\Dekoy Signing Backup\Dekoy-update-key.encrypted.json" exit /b 1
+          set "DEKOY_DROP=%RUNNER_TEMP%\dekoy-inert-handoff-%GITHUB_RUN_ID%"
+          mkdir "%DEKOY_DROP%" || exit /b 1
+          > "%DEKOY_DROP%\handoff.txt" echo Dekoy build handoff fixture only
+          >> "%GITHUB_ENV%" echo DEKOY_DROP=%DEKOY_DROP%
       - name: Transfer the inert fixture to this private run
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -47,6 +50,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(find ./fixture -type f | wc -l)" -eq 1
-          printf %s 'Dekoy build handoff fixture only' | cmp - ./fixture/handoff.txt
+          printf '%s\r\n' 'Dekoy build handoff fixture only' | cmp - ./fixture/handoff.txt
           echo 'PASS: private Windows-to-controller handoff. No signing or publishing credentials were used.'
 
