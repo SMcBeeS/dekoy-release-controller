@@ -1,0 +1,33 @@
+name: Unsigned Windows installer rehearsal
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  builder:
+    if: github.repository == 'SMcBeeS/dekoy-release-controller' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: [self-hosted, Windows, X64, dekoy-builder]
+    timeout-minutes: 10
+    steps:
+      - name: Load private build inputs (no credential persistence)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            build-inputs
+            scripts
+      - name: Build and test in a disposable checkout
+        shell: cmd
+        run: node scripts/rehearse-windows.cjs
+      - name: Retain verified unsigned test assets for one day
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: unsigned-private-rehearsal-${{ github.run_id }}
+          path: |
+            unsigned-rehearsal/Dekoy-0.1.6-x64-Setup.exe
+            unsigned-rehearsal/Dekoy-0.1.6-x64-Setup.exe.sha256
+            unsigned-rehearsal/public-request.json
+          if-no-files-found: error
+          retention-days: 1
+
