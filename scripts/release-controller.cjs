@@ -4,7 +4,7 @@ const repo='hu-14hub/Dekoy', b='https://github.com/'+repo+'/releases/', api='htt
 const pin={kty:'OKP',crv:'Ed25519',x:'2uYa5gmT0hCKAXDlag3YXBojvetbxHY7euaOT0-VbS8'};
 const pub=c.createPublicKey({key:pin,format:'jwk'});
 const sha=/^[a-f0-9]{40}$/, ver=/^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$/, hex=/^[a-f0-9]{64}$/;
-const overlaySha='7b9be031deb3c09ca8e6980fb6c8054d8eabae123e40e66097d6f3075f086fe0';
+const overlaySha='b00c99aad277018090085b23c1792cd96906d29fab1a10243f39a8efca92f507';
 const maxExe=24*1024*1024;
 const hash=buf=>c.createHash('sha256').update(buf).digest('hex');
 const b64=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -98,8 +98,15 @@ async function build(plan){
     command('python',['-m','zipfile','-e',archive,overlay],base);
     command('git',['-c','http.sslBackend=openssl','-c','credential.helper=','clone','-c','core.autocrlf=false','--no-tags','--single-branch','--branch','main','--filter=blob:none','https://github.com/hu-14hub/Dekoy.git',tree],base);
     assert.equal(command('git',['rev-parse','HEAD'],tree,true),plan.head,'Build fetched a different public main commit');
-    command('git',['apply','--check','--index',p.join(overlay,'public-base.patch')],tree);
-    command('git',['apply','--index',p.join(overlay,'public-base.patch')],tree);
+    // Use the exact authored patch first; integrate nearby non-conflicting upstream
+    // edits by their pinned Git base when context alone is no longer sufficient.
+    // A true conflict or missing base still stops before packaging or signing.
+    const patch=p.join(overlay,'public-base.patch');
+    const direct=cp.spawnSync('git',['apply','--check','--index',patch],{cwd:tree,stdio:'ignore',windowsHide:true,env,timeout:60000});
+    if(direct.error)throw direct.error;
+    command('git',['apply',...(direct.status===0?[]:['--3way']),'--index',patch],tree);
+    assert.equal(command('git',['ls-files','--unmerged'],tree,true),'','Public source and private updater have unresolved changes');
+    command('git',['diff','--cached','--check'],tree);
     fs.copyFileSync(p.join(overlay,'settings.js'),p.join(tree,'settings.js'),fs.constants.COPYFILE_EXCL);
     assert(!fs.existsSync(p.join(tree,'desktop','windows')),'Public source unexpectedly overlaps the private Windows source');
     fs.cpSync(p.join(overlay,'desktop'),p.join(tree,'desktop'),{recursive:true,force:false,errorOnExist:true});
