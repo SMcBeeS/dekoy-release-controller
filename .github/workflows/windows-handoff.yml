@@ -1,0 +1,52 @@
+name: Windows build handoff check
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  build-fixture:
+    if: github.repository == 'SMcBeeS/dekoy-release-controller' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, dekoy-builder]
+    timeout-minutes: 5
+    steps:
+      - name: Check runner isolation and write an inert fixture
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          if ($identity.Name -notmatch '\\DekoyBuilder$') { throw 'Expected the dedicated DekoyBuilder Windows account' }
+          $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'The build account must not be an administrator' }
+          foreach($variable in @('AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_SESSION_TOKEN','AWS_WEB_IDENTITY_TOKEN_FILE','GH_TOKEN','GITHUB_TOKEN')) {
+            if(Test-Path "env:$variable") { throw "Unexpected credential variable: $variable" }
+          }
+          foreach($file in @('.aws/config','.aws/credentials','AppData/Roaming/GitHub CLI/hosts.yml')) {
+            if(Test-Path (Join-Path $env:USERPROFILE $file)) { throw "Unexpected local credential file in build account." }
+          }
+          $drop=Join-Path $env:RUNNER_TEMP ('dekoy-inert-handoff-'+$env:GITHUB_RUN_ID)
+          New-Item -ItemType Directory -Path $drop | Out-Null
+          Set-Content -LiteralPath (Join-Path $drop 'handoff.txt') -Value 'Dekoy build handoff fixture only' -Encoding ascii -NoNewline
+          "DEKOY_DROP=$drop" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Transfer the inert fixture to this private run
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: dekoy-handoff-fixture
+          path: ${{ env.DEKOY_DROP }}/handoff.txt
+          if-no-files-found: error
+          retention-days: 1
+  verify-fixture:
+    needs: build-fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Retrieve only the fixture
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: dekoy-handoff-fixture
+          path: ./fixture
+      - name: Verify the exact handoff bytes
+        run: |
+          set -euo pipefail
+          test "$(find ./fixture -type f | wc -l)" -eq 1
+          printf %s 'Dekoy build handoff fixture only' | cmp - ./fixture/handoff.txt
+          echo 'PASS: private Windows-to-controller handoff. No signing or publishing credentials were used.'
+
