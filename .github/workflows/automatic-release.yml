@@ -1,0 +1,151 @@
+name: Dekoy automatic release
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Allow real publication for this manual run if automatic releases are enabled
+        type: boolean
+        default: false
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions: {}
+concurrency:
+  group: dekoy-live-release
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.repository == 'SMcBeeS/dekoy-release-controller' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.DEKOY_AUTO_RELEASE == 'enabled')
+    runs-on: [self-hosted, Windows, X64, dekoy-builder]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+      head: ${{ steps.plan.outputs.head }}
+      previous: ${{ steps.plan.outputs.previous }}
+      latest: ${{ steps.plan.outputs.latest }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - id: plan
+        shell: cmd
+        run: node scripts/release-controller.cjs plan
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.changed == 'true' && vars.DEKOY_AUTO_RELEASE == 'enabled' && (github.event_name == 'schedule' || inputs.publish)
+    runs-on: [self-hosted, Windows, X64, dekoy-builder]
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      DEKOY_SOURCE_SHA: ${{ needs.plan.outputs.head }}
+      DEKOY_PREVIOUS_SHA: ${{ needs.plan.outputs.previous }}
+      DEKOY_LATEST_TAG: ${{ needs.plan.outputs.latest }}
+      DEKOY_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            build-inputs
+      - shell: cmd
+        run: node scripts/release-controller.cjs build
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate-artifact/*
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: [plan, build]
+    if: vars.DEKOY_AUTO_RELEASE == 'enabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    environment: production-signing
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      DEKOY_SOURCE_SHA: ${{ needs.plan.outputs.head }}
+      DEKOY_PREVIOUS_SHA: ${{ needs.plan.outputs.previous }}
+      DEKOY_LATEST_TAG: ${{ needs.plan.outputs.latest }}
+      DEKOY_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: candidate-artifact
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: eu-north-1
+          role-to-assume: ${{ vars.DEKOY_PRODUCTION_SIGNING_ROLE_ARN }}
+          role-session-name: dekoy-sign-${{ github.run_id }}
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+      - env:
+          DEKOY_KMS_KEY_ARN: ${{ vars.DEKOY_KMS_KEY_ARN }}
+        run: node scripts/release-controller.cjs sign
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate-artifact/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [plan, sign]
+    if: vars.DEKOY_AUTO_RELEASE == 'enabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: publisher-test
+    permissions:
+      contents: read
+    env:
+      DEKOY_SOURCE_SHA: ${{ needs.plan.outputs.head }}
+      DEKOY_PREVIOUS_SHA: ${{ needs.plan.outputs.previous }}
+      DEKOY_LATEST_TAG: ${{ needs.plan.outputs.latest }}
+      DEKOY_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          path: candidate-artifact
+      - id: app
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf
+        with:
+          app-id: ${{ vars.DEKOY_APP_ID }}
+          private-key: ${{ secrets.DEKOY_PUBLISHER_APP_KEY }}
+          owner: hu-14hub
+          repositories: Dekoy
+          permission-contents: write
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GOT_INSTALLATION: ${{ steps.app.outputs.installation-id }}
+          EXPECTED_INSTALLATION: ${{ vars.DEKOY_INSTALLATION_ID }}
+          DEKOY_PUBLISH_APPROVED: ${{ vars.DEKOY_AUTO_RELEASE }}
+        run: |
+          set -euo pipefail
+          test -n "$EXPECTED_INSTALLATION"
+          test "$GOT_INSTALLATION" = "$EXPECTED_INSTALLATION"
+          node scripts/release-controller.cjs publish
+
