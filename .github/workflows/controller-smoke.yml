@@ -1,0 +1,54 @@
+name: Controller smoke test
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify-signed-fixture:
+    if: github.repository == 'SMcBeeS/dekoy-release-controller' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read and verify the public v0.1.5 fixture
+        shell: bash
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const { createHash, createPublicKey, verify } = require('node:crypto');
+          const base = 'https://github.com/hu-14hub/Dekoy/releases/';
+          const version = '0.1.5';
+          const exeName = 'Dekoy-' + version + '-x64-Setup.exe';
+          const hash = '15764f2b0174f0c950e164bc1f92e1cc79341cf9df1c1fd8673b0b17d97cccf6';
+          const asset = base + 'download/v' + version + '/' + exeName;
+          const pin = createPublicKey({key:{kty:'OKP',crv:'Ed25519',x:'2uYa5gmT0hCKAXDlag3YXBojvetbxHY7euaOT0-VbS8'},format:'jwk'});
+          async function download(url,limit) {
+            const response = await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(20000)});
+            assert(response.ok,'Public download failed: '+response.status);
+            const reader=response.body.getReader(), chunks=[]; let size=0;
+            try {while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;assert(size<=limit,'Public download exceeded fixture size');chunks.push(Buffer.from(value));}}
+            finally{await reader.cancel();}
+            return Buffer.concat(chunks);
+          }
+          function verifyRecord(record, exe) {
+            const parts=record.toString('ascii').split('.');
+            assert(parts.length===3 && parts.every(p=>/^[A-Za-z0-9_-]+$/.test(p)),'Invalid update record format');
+            const [h,m,s]=parts;
+            assert.deepEqual(JSON.parse(Buffer.from(h,'base64url')),{alg:'Ed25519',typ:'vela-windows-v1+jws'});
+            assert(verify(null,Buffer.from(h+'.'+m),pin,Buffer.from(s,'base64url')),'Invalid update signature');
+            assert.deepEqual(JSON.parse(Buffer.from(m,'base64url')),{id:'com.smcbees.vela',version,platform:'win32',arch:'x64',url:asset,size:5331117,sha256:hash});
+            assert.equal(exe.length,5331117);
+            assert.equal(createHash('sha256').update(exe).digest('hex'),hash,'Installer checksum did not match');
+          }
+          (async()=>{
+            const latest = await fetch(base+'latest',{cache:'no-store',signal:AbortSignal.timeout(12000)});
+            assert(latest.ok&&latest.url===base+'tag/v'+version,'Pinned 0.1.5 is no longer Latest; update fixture intentionally.');
+            const [record,exe]=await Promise.all([download(base+'latest/download/release.jws',8192),download(asset,5331117)]);
+            verifyRecord(record,exe);
+            const altered=Buffer.from(exe);altered[0]^=1;
+            assert.throws(()=>verifyRecord(record,altered));
+            const [a,b,s]=record.toString('ascii').split('.');
+            const badSig=Buffer.from(s,'base64url');badSig[0]^=1;
+            assert.throws(()=>verifyRecord(Buffer.from(a+'.'+b+'.'+badSig.toString('base64url')),exe));
+            console.log('PASS: signed public fixture accepted; altered installer and signature rejected. Read-only test.');
+          })().catch(error=>{console.error(error.message);process.exitCode=1;});
+          NODE
+
