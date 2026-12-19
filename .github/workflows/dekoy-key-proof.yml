@@ -1,0 +1,52 @@
+name: Dekoy KMS signing proof
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  prove-key:
+    if: github.repository == 'SMcBeeS/dekoy-release-controller' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: signer-proof
+    permissions:
+      id-token: write
+    steps:
+      - name: Assume the scoped signing proof role
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: eu-north-1
+          role-to-assume: ${{ vars.DEKOY_PROOF_ROLE_ARN }}
+          role-session-name: dekoy-key-proof
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+      - name: Validate the pinned key and one non-release signature
+        env:
+          KEY_ARN: ${{ vars.DEKOY_KMS_KEY_ARN }}
+          AWS_MAX_ATTEMPTS: '1'
+        shell: bash
+        run: |
+          node <<'NODE'
+          const a=require('node:assert/strict'), c=require('node:crypto'), fs=require('node:fs'), os=require('node:os'), path=require('node:path'), {execFileSync}=require('node:child_process');
+          const key=process.env.KEY_ARN;
+          a(/^arn:aws:kms:eu-north-1:[0-9]{12}:key\/[0-9a-f-]{36}$/.test(key));
+          function kms(...args){return JSON.parse(execFileSync('aws',['kms',...args,'--key-id',key,'--region','eu-north-1','--output','json','--no-cli-pager'],{encoding:'utf8',timeout:20000}));}
+          const info=kms('get-public-key');
+          a.equal(info.KeyId,key);
+          const pub=c.createPublicKey({key:Buffer.from(info.PublicKey,'base64'),type:'spki',format:'der'});
+          a.equal(pub.export({format:'jwk'}).x,'2uYa5gmT0hCKAXDlag3YXBojvetbxHY7euaOT0-VbS8');
+          const d=fs.mkdtempSync(path.join(os.tmpdir(),'dekoy-proof-')), f=path.join(d,'challenge.bin');
+          try {
+            const m=Buffer.from('Dekoy CI key proof, not an update record: '+c.randomUUID(),'ascii');
+            fs.writeFileSync(f,m,{flag:'wx'});
+            const r=kms('sign','--message','fileb://'+f,'--message-type','RAW','--signing-algorithm','ED25519_SHA_512');
+            a.equal(r.KeyId,key);
+            a(c.verify(null,m,pub,Buffer.from(r.Signature,'base64')));
+            console.log('PASS: pinned key and non-release signature verified.');
+          } finally {if(fs.existsSync(f))fs.unlinkSync(f);fs.rmdirSync(d);}
+          NODE
+          if denied="$(aws kms list-keys --limit 1 --no-paginate 2>&1)"; then
+            echo 'Unexpected general KMS access'; exit 1
+          fi
+          [[ "$denied" == *AccessDenied* ]] || { echo 'Could not verify general KMS access denial'; exit 1; }
+          echo 'PASS: general KMS access denied.'
+
