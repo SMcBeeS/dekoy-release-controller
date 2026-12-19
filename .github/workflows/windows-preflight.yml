@@ -1,0 +1,26 @@
+name: Windows installer prerequisites
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  readiness:
+    if: github.repository == 'SMcBeeS/dekoy-release-controller' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, dekoy-builder]
+    timeout-minutes: 3
+    steps:
+      - name: Inspect build tools without modifying Windows
+        shell: cmd
+        run: |
+          @echo off
+          if /I not "%USERNAME%"=="DekoyBuilder" exit /b 1
+          where git >nul 2>&1 && (git --version) || echo MISSING Git on build PATH
+          where node >nul 2>&1 && (node --version) || echo MISSING Node on build PATH
+          where python >nul 2>&1 && (python --version) || echo MISSING Python on build PATH
+          where pwsh >nul 2>&1 && (pwsh -NoProfile -Command "$PSVersionTable.PSVersion; Get-ExecutionPolicy -List") || echo MISSING PowerShell 7 on build PATH
+          if exist "%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" (echo PRESENT .NET Framework compiler) else echo MISSING .NET Framework compiler
+          if exist "%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll" (echo PRESENT WPF assembly) else echo MISSING WPF assembly
+          powershell.exe -NoProfile -Command "Get-ExecutionPolicy -List"
+          if exist "C:\DekoyBuilder\inputs\webview2-sdk.zip" (echo PRESENT pinned input staging) else echo MISSING pinned input staging
+          if exist "F:\Dekoy Signing Backup\Dekoy-update-key.encrypted.json" exit /b 1
+          echo PASS: backup inaccessible to this Windows account.
+
