@@ -149,3 +149,25 @@ jobs:
           test "$GOT_INSTALLATION" = "$EXPECTED_INSTALLATION"
           node scripts/release-controller.cjs publish
 
+  key-continuity:
+    needs: plan
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production-signing
+    permissions:
+      id-token: write
+    steps:
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: eu-north-1
+          role-to-assume: ${{ vars.DEKOY_PRODUCTION_SIGNING_ROLE_ARN }}
+          role-session-name: dekoy-key-continuity
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+      - env:
+          DEKOY_KMS_KEY_ARN: ${{ vars.DEKOY_KMS_KEY_ARN }}
+        run: |
+          set -euo pipefail
+          aws kms get-public-key --key-id "$DEKOY_KMS_KEY_ARN" --region eu-north-1 --query PublicKey --output text > public.der.b64
+          node -e 'const a=require("node:assert/strict"),f=require("node:fs"),c=require("node:crypto"); const j=c.createPublicKey({key:Buffer.from(f.readFileSync("public.der.b64","ascii").trim(),"base64"),format:"der",type:"spki"}).export({format:"jwk"});a.deepEqual(j,{kty:"OKP",crv:"Ed25519",x:"2uYa5gmT0hCKAXDlag3YXBojvetbxHY7euaOT0-VbS8"});console.log("PASS: actual production role can read exactly the trusted public key. No signing or publishing.");'
