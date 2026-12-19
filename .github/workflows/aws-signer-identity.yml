@@ -1,0 +1,39 @@
+name: AWS signer identity check
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  identity-probe:
+    if: github.repository == 'SMcBeeS/dekoy-release-controller' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: signer-identity-test
+    permissions:
+      id-token: write
+    steps:
+      - name: Assume the no-permissions AWS probe role
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: eu-north-1
+          role-to-assume: ${{ vars.DEKOY_TEST_SIGNER_ROLE_ARN }}
+          role-session-name: dekoy-identity-test
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+          retry-max-attempts: 3
+      - name: Verify identity and denied KMS access
+        env:
+          EXPECTED_ROLE: ${{ vars.DEKOY_TEST_SIGNER_ROLE_ARN }}
+          AWS_MAX_ATTEMPTS: '1'
+        run: |
+          set -euo pipefail
+          expected_account="$(printf '%s' "$EXPECTED_ROLE" | cut -d: -f5)"
+          actual_account="$(aws sts get-caller-identity --query Account --output text)"
+          actual_role="$(aws sts get-caller-identity --query Arn --output text)"
+          test "$actual_account" = "$expected_account"
+          [[ "$actual_role" == */DekoyReleaseSignerProbe/dekoy-identity-test ]]
+          if denied="$(aws kms list-keys --limit 1 --no-paginate 2>&1)"; then
+            echo 'Unexpected KMS access'; exit 1
+          fi
+          [[ "$denied" == *AccessDenied* ]] || { echo 'Could not verify AWS authorization denial'; exit 1; }
+          echo 'PASS: the private workflow assumed the AWS probe role. KMS access was denied as intended.'
+
