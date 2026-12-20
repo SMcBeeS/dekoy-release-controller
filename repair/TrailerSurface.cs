@@ -10,10 +10,11 @@ internal sealed class TrailerSurface : Form {
     const string wrapper="https://dekoy-trailer.invalid/index.html";
     readonly string provider,embed,profile;
     readonly WebView2 view=new WebView2{Dock=DockStyle.Fill};
-    public TrailerSurface(string provider,string embed,string profile) {
+    public TrailerSurface(string provider,string id,string profile) {
         if(provider!="youtube" && provider!="dailymotion")throw new ArgumentException("Unsupported trailer");
         this.provider=provider;
-        this.embed=embed;
+        embed=TrailerPolicy.Resolve(provider,id);
+        if(embed==null)throw new ArgumentException("Unsupported trailer ID");
         this.profile=profile;
         Text="Dekoy Trailer"; Width=960; Height=600; StartPosition=FormStartPosition.CenterParent;
         Controls.Add(view); Shown+=Start;

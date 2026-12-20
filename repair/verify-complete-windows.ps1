@@ -54,7 +54,7 @@ try {
  & node (Join-Path $PSScriptRoot 'adapt-entry-tests.cjs') "$win\tests\Entry.cs" $entry
  if($LASTEXITCODE){throw 'Windows fixture staging failed'}
  $csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
- & $csc /nologo /codepage:65001 /platform:x64 /define:CATALOG_CHECK,TEST,ENTRY_FIXTURE /main:CatalogCheck "/out:$test\Gate.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$test\Microsoft.Web.WebView2.Core.dll" "/r:$test\Microsoft.Web.WebView2.WinForms.dll" /r:System.Net.Http.dll "/r:$test\BouncyCastle.Cryptography.dll" $web "$win\tests\Tests.cs" "$win\src\Profile.cs" "$win\src\Bridge.cs" "$win\src\Policy.cs" "$win\src\CatalogNetwork.cs" "$win\src\DesktopCatalogRoutes.cs" "$win\src\Update.cs" $entry
+ & $csc /nologo /codepage:65001 /platform:x64 /define:CATALOG_CHECK,TEST,ENTRY_FIXTURE /main:CatalogCheck "/out:$test\Gate.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$test\Microsoft.Web.WebView2.Core.dll" "/r:$test\Microsoft.Web.WebView2.WinForms.dll" /r:System.Net.Http.dll "/r:$test\BouncyCastle.Cryptography.dll" $web "$win\tests\Tests.cs" "$win\src\Profile.cs" "$win\src\Bridge.cs" "$win\src\Policy.cs" "$win\src\CatalogNetwork.cs" "$win\src\DesktopCatalogRoutes.cs" "$win\src\Update.cs" "$win\src\TrailerPolicy.cs" "$win\src\TrailerSurface.cs" "$PSScriptRoot\TrailerCheck.cs" $entry
  if($LASTEXITCODE){throw 'Windows release fixture compile failed'}
  & "$test\Gate.exe"
  if($LASTEXITCODE){throw 'Packaged updater UI/signature/download checks failed'}

@@ -22,4 +22,15 @@ one('       await Check(c,"legacy history and name "+step,profile+','       awai
 one("return modal.open&&$('#installed')","return $('#dekoy-update-dialog').open&&$('#installed')");
 one('   if(!CatalogNetwork.Permit(graph,','    if(!DesktopCatalogRoutes.Permit("https://api.ani.zip/mappings?anilist_id=154587","GET",xhr,origin)||DesktopCatalogRoutes.Permit("https://api.ani.zip/mappings?anilist_id=154587","GET","Document",origin))throw new Exception("Episode metadata policy");\n   if(!CatalogNetwork.Permit(graph,');
 one('         if(e.Source!=home||c.Source!=home)return;','         if(!Policy.Trusted(e.Source)||e.Source!=c.Source)return;');
+one('     string intents="";','     string trailerRequest=null; string intents="";');
+one('         var m=e.TryGetWebMessageAsString();','         var m=e.TryGetWebMessageAsString();\n         if(m.StartsWith("trailer:",StringComparison.Ordinal)){trailerRequest=m;return;}');
+one('     if(step!=2)await Check',[
+ '     if(step==3){',
+ "       await Check(c,\"Play Trailer action\",\"const old=catalog[0].trailer; catalog[0].trailer={site:'youtube',id:'abcdefghI-2'};details(0);const b=modal.querySelector('.trailer-action');b.click();catalog[0].trailer=old;modal.close();return !b.hidden&&!document.querySelector('iframe')\");",
+ '       for(int n=0;n<50&&trailerRequest==null;n++)await Task.Delay(50);',
+ '       if(trailerRequest!="trailer:youtube:abcdefghI-2")throw new Exception("Unexpected trailer action");',
+ '       await TrailerCheck.Run(trailerRequest,baseDir);',
+ '     }',
+ '     if(step!=2)await Check'
+].join('\n'));
 fs.writeFileSync(out,s,{flag:'wx'});

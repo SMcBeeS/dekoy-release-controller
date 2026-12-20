@@ -37,6 +37,14 @@ write(path.join(win,'player-files.json'),JSON.stringify(sideFiles));
 const src=path.join(win,'src');
 fs.copyFileSync(path.join(here,'NativePlayerPipe.cs'),path.join(src,'NativePlayerPipe.cs'),fs.constants.COPYFILE_EXCL);
 fs.copyFileSync(path.join(here,'DesktopCatalogRoutes.cs'),path.join(src,'DesktopCatalogRoutes.cs'),fs.constants.COPYFILE_EXCL);
+for(const file of ['TrailerPolicy.cs','TrailerSurface.cs'])
+ fs.copyFileSync(path.join(here,file),path.join(src,file),fs.constants.COPYFILE_EXCL);
+const trailer=path.join(out,'trailer.js');
+const trailerText=read(trailer);
+const body=trailerText.match(/ const player=document\.createElement\('div'\)[\s\S]*?\n}\s*(?=function stopTrailer\()/);
+assert(body,'Changed trailer entry contract');
+write(trailer,change(trailerText,body[0],
+ " const {site,id}=catalog[i].trailer\n window.chrome.webview.postMessage('trailer:'+site+':'+id)\n}\n"));
 const host=path.join(src,'Host.cs');
 let h=change(read(host),'CatalogNetwork.Permit(', 'DesktopCatalogRoutes.Permit(');
 h=change(h,' static Process player;',' static Process player;\n static NativePlayerPipe native;');
@@ -45,12 +53,28 @@ h=change(h,'     bool confirm=false;',String.raw`     native=new NativePlayerPip
        try{BeginInvoke(new Action(()=>{if(!closing&&!warm&&Trusted(c.Source))c.PostWebMessageAsJson(value);}));}
        catch(InvalidOperationException){}
      });
+     TrailerSurface trailerWindow=null;
      bool confirm=false;`);
 h=change(h,'       string msg;try{msg=e.TryGetWebMessageAsString();}catch{return;}',String.raw`#if !ISOLATED
        if(native.Receive(e.WebMessageAsJson))return;
 #endif
        string msg;try{msg=e.TryGetWebMessageAsString();}catch{return;}`);
 h=change(h,"typeof showSettings==='function'","!!window.dekoyNativePlayback && !!document.querySelector('header button[aria-label=Profile]')");
+h=change(h,'       if(msg==null||msg.Length>64)return;',String.raw`       if(msg==null||msg.Length>64)return;
+#if !ISOLATED
+       if(msg.StartsWith("trailer:",StringComparison.Ordinal)){
+         var parts=msg.Split(':');
+         if(parts.Length!=3||TrailerPolicy.Resolve(parts[1],parts[2])==null||migration.Pending)return;
+         var separate=Path.Combine(run,"TrailerWebView2");
+         if(trailerWindow!=null&&!trailerWindow.IsDisposed){trailerWindow.Activate();return;}
+         try{
+           Directory.CreateDirectory(separate);CheckPath(separate);
+           trailerWindow=new TrailerSurface(parts[1],parts[2],separate);
+           trailerWindow.Show(this);
+         }catch{MessageBox.Show(this,"Trailer unavailable.");}
+         return;
+       }
+#endif`);
 write(host,h);
 const web=[];
 for(const n of fs.readdirSync(out)){
@@ -66,7 +90,7 @@ for(const dir of ['anilist','art','logos']){
 write(path.join(win,'web-files.json'),JSON.stringify(web));
 const b=path.join(win,'build.ps1');
 let build=read(b);
-build=change(build,'src\\Bridge.cs src\\CatalogNetwork.cs src\\Host.cs','src\\Bridge.cs src\\CatalogNetwork.cs src\\DesktopCatalogRoutes.cs src\\NativePlayerPipe.cs src\\Host.cs');
+build=change(build,'src\\Bridge.cs src\\CatalogNetwork.cs src\\Host.cs','src\\Bridge.cs src\\CatalogNetwork.cs src\\DesktopCatalogRoutes.cs src\\NativePlayerPipe.cs src\\TrailerPolicy.cs src\\TrailerSurface.cs src\\Host.cs');
 build=change(build,"$web=Get-Content web-files.json -Raw|ConvertFrom-Json",[
  "$playerFiles=Get-Content player-files.json -Raw|ConvertFrom-Json",
  "foreach($f in $playerFiles){",
