@@ -1,0 +1,419 @@
+From bee77e63206c2a6ebba9ad83601354a728925a68 Mon Sep 17 00:00:00 2001
+From: Dekoy development <dekoy-development@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 00:05:43 +0300
+Subject: [PATCH] Embed the native player in the trusted desktop host window
+
+---
+ native/DekoyPlayer/README.md     |   6 ++
+ native/DekoyPlayer/bridge.h      |   3 +-
+ native/DekoyPlayer/main.cpp      | 119 ++++++++++++++++++++++++++--
+ native/DekoyPlayer/overlay.h     |   4 +-
+ native/DekoyPlayer/test-embed.py | 131 +++++++++++++++++++++++++++++++
+ 5 files changed, 253 insertions(+), 10 deletions(-)
+ create mode 100644 native/DekoyPlayer/test-embed.py
+
+diff --git a/native/DekoyPlayer/README.md b/native/DekoyPlayer/README.md
+index b2847d3..be1141f 100644
+--- a/native/DekoyPlayer/README.md
++++ b/native/DekoyPlayer/README.md
+@@ -68,6 +68,12 @@ From the repository root, start `node serve.cjs --open`, open Profile and choose
+ - Closing Profile keeps playback active. Closing or reloading the owner tab requests stop. The server expires abandoned sessions after two minutes without requests, detects missing state after 15 seconds of loading or playback and allows three seconds for graceful shutdown. Losing the stdin pipe also stops the player.
+ - Run `node tests/bridge.cjs` from the repository root after the default native tests, with Playwright Core and Edge available. The harness starts an ephemeral loopback server and launches the real player hidden and muted with `--bridge-test` and a local fixture instead of the interactive picker. This mode cannot be chosen over HTTP.
+ 
++### Desktop embedding
++
++A trusted Windows host can start the same player with `--bridge-source-embedded <decimal-parent-HWND>` or `--bridge-embedded <decimal-parent-HWND>`. The former uses the same framed stdin protocol described below; the latter opens the Windows picker and embeds only after a file is chosen. The argument is a canonical unsigned decimal native handle belonging to the launcher or its parent (the WinForms host may launch through a Node pipe adapter). It is never a browser argument. The video and controls occupy a Win32 child window that follows the parent client area and stops on parent loss. Fullscreen remains the host's responsibility: these modes do not detach or report a separate native fullscreen state. Browser and standalone launches are unchanged.
++
++After building and generating a local synthetic MP4 or MKV, run `python test-embed.py build/bin/DekoyPlayer.exe build/fixture.mkv` from this directory. The test uses an invisible Win32 window and a disposable subtitle-preference directory.
++
+ ## Episode playback
+ 
+ The Node resolver in media-sources.cjs loads the private [episode library configuration](../../README.md#episode-media-sources). The sources and play requests use a numeric AniList ID and episode number. Play also requires a per-server source ID bound to that episode. Only the server launches --bridge-source. Before the Phase 4 control lines, it writes a four-byte little-endian length and the exact UTF-8 media location. The native player reads that frame separately, so paths and signed URLs never appear in command-line arguments. Stream windows use a generic title. TLS verification is enabled for network playback. Non-seekable media reports zero duration to disable seeking.
+diff --git a/native/DekoyPlayer/bridge.h b/native/DekoyPlayer/bridge.h
+index 7dfbc2b..433cc33 100644
+--- a/native/DekoyPlayer/bridge.h
++++ b/native/DekoyPlayer/bridge.h
+@@ -52,10 +52,11 @@ struct Bridge {
+         return 0;
+     }
+ 
+-    static std::filesystem::path choose() {
++    static std::filesystem::path choose(HWND owner = nullptr) {
+         wchar_t name[32768]{};
+         OPENFILENAMEW picker{};
+         picker.lStructSize = sizeof(picker);
++        picker.hwndOwner = owner;
+         picker.lpstrTitle = L"Dekoy Player - Open local video";
+         picker.lpstrFilter = L"Video files (*.mp4;*.mkv)\0*.mp4;*.mkv\0";
+         picker.lpstrFile = name;
+diff --git a/native/DekoyPlayer/main.cpp b/native/DekoyPlayer/main.cpp
+index 261e769..94ef5da 100644
+--- a/native/DekoyPlayer/main.cpp
++++ b/native/DekoyPlayer/main.cpp
+@@ -4,6 +4,8 @@
+ #define NOMINMAX
+ #include <windows.h>
+ #include <shellapi.h>
++#include <tlhelp32.h>
++#include <limits>
+ #include <mpv/client.h>
+ #include <algorithm>
+ #include <cmath>
+@@ -72,6 +74,61 @@ struct Probe {
+ 
+ constexpr UINT clientDone = WM_APP + 2;
+ constexpr UINT repaint = WM_APP + 3;
++constexpr UINT_PTR parentTimer = 1;
++
++struct KernelHandle {
++    HANDLE value = nullptr;
++    ~KernelHandle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
++    KernelHandle() = default;
++    KernelHandle(const KernelHandle&) = delete;
++    KernelHandle& operator=(const KernelHandle&) = delete;
++};
++
++DWORD parentPid(HANDLE snapshot,DWORD pid) {
++    PROCESSENTRY32W process{};
++    process.dwSize=sizeof(process);
++    for (BOOL ok=Process32FirstW(snapshot,&process);ok;ok=Process32NextW(snapshot,&process))
++        if (process.th32ProcessID==pid) return process.th32ParentProcessID;
++    return 0;
++}
++bool predates(HANDLE older,HANDLE younger) {
++    FILETIME a{},b{},unused{};
++    return GetProcessTimes(older,&a,&unused,&unused,&unused) &&
++        GetProcessTimes(younger,&b,&unused,&unused,&unused) && CompareFileTime(&a,&b)<=0;
++}
++
++struct EmbedParent {
++    HWND hwnd = nullptr;
++    DWORD pid = 0;
++    KernelHandle process;
++    bool alive() const {
++        DWORD owner=0;
++        return process.value && WaitForSingleObject(process.value,0)==WAIT_TIMEOUT &&
++            GetWindowThreadProcessId(hwnd,&owner) && owner==pid;
++    }
++    void open(const std::wstring& arg) {
++        UINT_PTR id=0;
++        if (arg.empty() || arg[0]==L'0') throw std::runtime_error("Invalid player parent handle");
++        for (const auto ch:arg) {
++            if(ch<L'0'||ch>L'9'||id>(std::numeric_limits<UINT_PTR>::max()-UINT_PTR(ch-L'0'))/10)
++                throw std::runtime_error("Invalid player parent handle");
++            id=id*10+UINT_PTR(ch-L'0');
++        }
++        hwnd=reinterpret_cast<HWND>(id);
++        if (!GetWindowThreadProcessId(hwnd,&pid)) throw std::runtime_error("Player parent window is unavailable");
++        KernelHandle snapshot, launcher;
++        snapshot.value=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
++        if (snapshot.value==INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot verify player parent");
++        auto direct=parentPid(snapshot.value,GetCurrentProcessId());
++        auto grand=direct ? parentPid(snapshot.value,direct) : 0;
++        if (!direct || (pid!=direct && pid!=grand)) throw std::runtime_error("Player parent is not owned by the host");
++        process.value=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);
++        launcher.value=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,direct);
++        if (!alive() || !launcher.value || WaitForSingleObject(launcher.value,0)!=WAIT_TIMEOUT ||
++            !predates(process.value,launcher.value) || !predates(launcher.value,GetCurrentProcess()))
++            throw std::runtime_error("Cannot verify player parent process");
++    }
++};
+ 
+ struct Window {
+     ui::Overlay overlay;
+@@ -80,6 +137,16 @@ struct Window {
+     video::Renderer* renderer = nullptr;
+     std::exception_ptr failure;
+     bool fullscreen = false;
++    EmbedParent parent;
++    LONG width = -1, height = -1;
++    bool layout(HWND child) {
++        RECT area{};
++        if (!parent.alive() || GetParent(child)!=parent.hwnd || !GetClientRect(parent.hwnd,&area)) return false;
++        if (width==area.right && height==area.bottom) return true;
++        width=area.right;
++        height=area.bottom;
++        return SetWindowPos(child,nullptr,0,0,width,height,SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE;
++    }
+     WINDOWPLACEMENT placement{};
+     LONG_PTR style = 0;
+     bool exercise = false;
+@@ -121,6 +188,7 @@ struct Window {
+     }
+ 
+     void toggle(HWND hwnd) {
++        if (parent.hwnd) return; // The host owns full-window mode for embedded sessions.
+         if (!fullscreen) {
+             placement.length = sizeof(placement);
+             MONITORINFO info{};
+@@ -168,7 +236,17 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+             }
+         }
+         switch (msg) {
++        case WM_TIMER:
++            if (state->parent.hwnd && w==parentTimer) {
++                if (!state->layout(hwnd)) state->done=true;
++                return 0;
++            }
++            break;
++        case WM_DESTROY:
++            if (state->parent.hwnd) state->done=true;
++            break;
+         case WM_GETMINMAXINFO:
++            if (state->parent.hwnd) break;
+             reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize={560,350};
+             return 0;
+         case WM_DROPFILES: {
+@@ -202,7 +280,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+             return 0;
+         case WM_DPICHANGED: {
+             const auto& r = *reinterpret_cast<RECT*>(l);
+-            if (!state->fullscreen)
++            if (!state->fullscreen && !state->parent.hwnd)
+                 SetWindowPos(hwnd, nullptr, r.left, r.top, r.right-r.left, r.bottom-r.top,
+                              SWP_NOACTIVATE | SWP_NOZORDER);
+             return 0;
+@@ -384,9 +462,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+     if (!argv) return 1;
+     const bool exercise = argc >= 2 && !wcscmp(argv[1], L"--test-window");
+     const bool test = exercise || (argc >= 2 && !wcscmp(argv[1], L"--test"));
+-    const bool picker = argc == 2 && !wcscmp(argv[1], L"--bridge");
++    const bool embeddedPicker = argc >= 2 && !wcscmp(argv[1], L"--bridge-embedded");
++    const bool embeddedSource = argc >= 2 && !wcscmp(argv[1], L"--bridge-source-embedded");
++    const bool embedded = embeddedPicker || embeddedSource;
++    const bool picker = embeddedPicker || (argc == 2 && !wcscmp(argv[1], L"--bridge"));
++    std::wstring parentArg = embedded && argc == 3 ? argv[2] : L"";
+     const bool sourceTest = argc == 2 && !wcscmp(argv[1], L"--bridge-source-test");
+-    const bool source = sourceTest || (argc == 2 && !wcscmp(argv[1], L"--bridge-source"));
++    const bool source = embeddedSource || sourceTest || (argc == 2 && !wcscmp(argv[1], L"--bridge-source"));
+     const bool unattended = sourceTest || (argc == 3 && !wcscmp(argv[1], L"--bridge-test"));
+     const int index = (test || unattended) ? 2 : 1;
+     const bool software = argc > index && !wcscmp(argv[index], L"--software");
+@@ -400,6 +482,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+     window.bridge.muted = unattended;
+     int result = 1;
+     try {
++        if (embedded) window.parent.open(parentArg);
+         if (source) {
+             auto input = Bridge::readSource();
+             if (input.starts_with("https://") || input.starts_with("http://127.0.0.1:") ||
+@@ -414,7 +497,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+             }
+         }
+         if (picker) {
+-            path = Bridge::choose();
++            path = Bridge::choose(window.parent.hwnd);
+             if (path.empty()) {
+                 std::puts("{\"v\":1,\"state\":\"stopped\"}");
+                 return 0;
+@@ -434,6 +517,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+             std::fflush(stdout);
+         }
+         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
++        if (embedded && (!window.parent.alive() ||
++            !SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(window.parent.hwnd))))
++            throw std::runtime_error("Player parent window closed");
+         WNDCLASSW wc{};
+         wc.style = CS_DBLCLKS;
+         wc.hInstance = instance;
+@@ -443,16 +529,35 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+         wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+         if (!RegisterClassW(&wc)) throw std::runtime_error("Window registration failed");
+         hwnd = CreateWindowW(windowClass, (L"Dekoy Player - " + path.filename().wstring()).c_str(),
+-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 960, 540,
+-            nullptr, nullptr, instance, &window);
++            embedded ? (WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) : (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN),
++            embedded ? 0 : CW_USEDEFAULT, embedded ? 0 : CW_USEDEFAULT, embedded ? 1 : 960, embedded ? 1 : 540,
++            window.parent.hwnd, nullptr, instance, &window);
+         if (!hwnd) throw std::runtime_error("Window creation failed");
++        if (embedded && (!window.layout(hwnd) || !SetTimer(hwnd,parentTimer,100,nullptr)))
++            throw std::runtime_error("Cannot track player parent window");
++        window.overlay.embedded=embedded;
+         if (!test && !unattended) {
+             window.overlay.prefs.load(ui::SubtitlePrefs::location());
+             DragAcceptFiles(hwnd,TRUE);
+         }
+         window.overlay.window=hwnd;
+         window.overlay.title=path.stem().wstring();
+-        if (!test && !unattended) ShowWindow(hwnd, SW_SHOW);
++        if (!test && !unattended) ShowWindow(hwnd, embedded ? SW_SHOWNA : SW_SHOW);
++        std::jthread parentWatch;
++        if (embedded) {
++            // Window destruction can stop HWND messages before WM_DESTROY reaches
++            // this process. Watch independently and wake the owning message loop.
++            const DWORD uiThread=GetCurrentThreadId();
++            parentWatch=std::jthread([&window,hwnd,uiThread](std::stop_token stop) {
++                while (!stop.stop_requested()) {
++                    if (!window.parent.alive() || GetParent(hwnd)!=window.parent.hwnd) {
++                        PostThreadMessageW(uiThread,WM_QUIT,0,0);
++                        return;
++                    }
++                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
++                }
++            });
++        }
+         double resume = 0;
+         try {
+             result = play(hwnd, window, path, test, software, resume);
+diff --git a/native/DekoyPlayer/overlay.h b/native/DekoyPlayer/overlay.h
+index 26166b0..9a5c623 100644
+--- a/native/DekoyPlayer/overlay.h
++++ b/native/DekoyPlayer/overlay.h
+@@ -176,7 +176,7 @@ public:
+         return navigation && (navigation->load() & (id==Previous?1:2));
+     }
+     std::wstring title;
+-    bool fullscreen=false;
++    bool fullscreen=false, embedded=false;
+     Overlay() {
+         for (const auto& row:SubtitlePrefs::settings) settings.push_back({row.label,""});
+         for (const auto& lang:languages) languageList.push_back({lang.name,""});
+@@ -443,7 +443,7 @@ inline void Overlay::draw(Canvas& c,UINT pixelsX,UINT pixelsY) {
+     speed.erase(speed.find_last_not_of(L'0')+1);
+     if (speed.back()==L'.') speed.pop_back();
+     c.text(speed+L"×",center(w-100,y,56,28),16);
+-    button(Full,w-43,fullscreen?L"Exit fullscreen":L"Fullscreen",fullscreen?L'\uE73F':L'\uE740');
++    if (!embedded) button(Full,w-43,fullscreen?L"Exit fullscreen":L"Fullscreen",fullscreen?L'\uE73F':L'\uE740');
+     if (!tooltip.empty()) {
+         auto r=center(std::clamp(tipX,90.f,w-90),y-47,tooltip.size()*7.5f+28,30);
+         c.box(r,10,.94f,0x212126);
+diff --git a/native/DekoyPlayer/test-embed.py b/native/DekoyPlayer/test-embed.py
+new file mode 100644
+index 0000000..2da85b9
+--- /dev/null
++++ b/native/DekoyPlayer/test-embed.py
+@@ -0,0 +1,131 @@
++
++"""Verify actual Windows child playback using a synthetic local MP4/MKV only."""
++import ctypes as c
++import os
++import pathlib
++import struct
++import subprocess
++import sys
++import tempfile
++import time
++from ctypes import wintypes as w
++
++u = c.WinDLL("user32", use_last_error=True)
++k = c.WinDLL("kernel32", use_last_error=True)
++
++
++def sig(dll, name, ret, *args):
++    f = getattr(dll, name)
++    f.restype, f.argtypes = ret, args
++    return f
++
++
++create = sig(u, "CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
++             c.c_int, c.c_int, c.c_int, c.c_int, w.HWND, w.HMENU, w.HINSTANCE, w.LPVOID)
++find = sig(u, "FindWindowExW", w.HWND, w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR)
++parent_of = sig(u, "GetParent", w.HWND, w.HWND)
++destroy = sig(u, "DestroyWindow", w.BOOL, w.HWND)
++move = sig(u, "MoveWindow", w.BOOL, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.BOOL)
++rect = sig(u, "GetClientRect", w.BOOL, w.HWND, c.POINTER(w.RECT))
++style = sig(u, "GetWindowLongPtrW", c.c_ssize_t, w.HWND, c.c_int)
++peek = sig(u, "PeekMessageW", w.BOOL, c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT)
++dispatch = sig(u, "DispatchMessageW", c.c_ssize_t, c.POINTER(w.MSG))
++post = sig(u, "PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
++desktop = sig(u, "GetDesktopWindow", w.HWND)
++instance = sig(k, "GetModuleHandleW", w.HINSTANCE, w.LPCWSTR)
++dpi = sig(u, "SetProcessDpiAwarenessContext", w.BOOL, w.HANDLE)
++enum_cb = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
++enumerate_top = sig(u, "EnumWindows", w.BOOL, enum_cb, w.LPARAM)
++window_pid = sig(u, "GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
++
++
++def pump():
++    msg = w.MSG()
++    while peek(c.byref(msg), None, 0, 0, 1):
++        dispatch(c.byref(msg))
++
++
++def wait_for(test, timeout=10):
++    until = time.monotonic() + timeout
++    while time.monotonic() < until:
++        pump()
++        got = test()
++        if got:
++            return got
++        time.sleep(0.025)
++    raise AssertionError("Timed out waiting for embedded playback")
++
++
++def size(hwnd):
++    box = w.RECT()
++    assert rect(hwnd, c.byref(box))
++    return box.right, box.bottom
++
++
++def top_windows(pid):
++    found = []
++
++    @enum_cb
++    def collect(hwnd, _):
++        owner = w.DWORD()
++        window_pid(hwnd, c.byref(owner))
++        if owner.value == pid:
++            found.append(hwnd)
++        return True
++
++    assert enumerate_top(collect, 0)
++    return found
++
++
++def main(exe, fixture):
++    dpi(c.c_void_p(-4))  # Per-monitor V2, matching the player's native process.
++    exe, fixture = (pathlib.Path(p).resolve(strict=True) for p in (exe, fixture))
++    data = str(fixture).encode("utf-8")
++    media = struct.pack("<I", len(data)) + data
++    host = create(0, "STATIC", "Dekoy embedding test (invisible)", 0x00CF0000,
++                  0, 0, 800, 600, None, None, instance(None), None)
++    assert host
++    player = None
++    with tempfile.TemporaryDirectory(prefix="dekoy-embed-profile-") as tmp:
++        env = {**os.environ, "LOCALAPPDATA": tmp}
++        try:
++            for invalid in ("0", "+" + str(host), "18446744073709551616", str(desktop())):
++                bad = subprocess.run([exe, "--bridge-source-embedded", invalid],
++                                     input=b"", capture_output=True, env=env, timeout=5)
++                assert bad.returncode and b'loading' not in bad.stdout and b'parent' in bad.stderr.lower()
++            player = subprocess.Popen([exe, "--bridge-source-embedded", str(host)], env=env,
++                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
++            player.stdin.write(media + b"mute 1\npause 1\n")
++            player.stdin.flush()
++            child = wait_for(lambda: find(host, None, "DekoyPlayer", None))
++            assert parent_of(child) == host and style(child, -16) & 0x40000000
++            assert not top_windows(player.pid)
++            wait_for(lambda: size(child) == size(host))
++            assert move(host, 0, 0, 650, 420, False)
++            wait_for(lambda: size(child) == size(host))
++            assert post(child, 0x100, 0x7A, 0)  # WM_KEYDOWN, F11
++            assert post(child, 0x0203, 1, 0)  # WM_LBUTTONDBLCLK
++            player.stdin.write(b"fullscreen 1\n")
++            player.stdin.flush()
++            for _ in range(15):
++                pump()
++                time.sleep(.025)
++            assert parent_of(child) == host and not top_windows(player.pid)
++            assert size(child) == size(host)
++            assert destroy(host)
++            host = None
++            wait_for(lambda: player.poll() is not None)
++            stdout, stderr = player.stdout.read(), player.stderr.read()
++            assert player.returncode == 0, stderr.decode(errors="replace")
++            assert b'"state":"loading"' in stdout and b'"state":"stopped"' in stdout
++        finally:
++            if host:
++                destroy(host)
++            if player is not None and player.poll() is None:
++                player.terminate()
++                player.wait(5)
++    print("PASS native child, host resize, fullscreen confinement, and parent-loss shutdown")
++
++
++if __name__ == "__main__":
++    main(*sys.argv[1:])
+-- 
+2.56.0.windows.3
+

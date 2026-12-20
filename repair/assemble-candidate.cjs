@@ -76,6 +76,7 @@ h=change(h,'       if(msg==null||msg.Length>64)return;',String.raw`       if(msg
        }
 #endif`);
 write(host,h);
+require('./stage-inline-player.cjs')(out,win);
 const web=[];
 for(const n of fs.readdirSync(out)){
  const f=path.join(out,n);
@@ -90,7 +91,7 @@ for(const dir of ['anilist','art','logos']){
 write(path.join(win,'web-files.json'),JSON.stringify(web));
 const b=path.join(win,'build.ps1');
 let build=read(b);
-build=change(build,'src\\Bridge.cs src\\CatalogNetwork.cs src\\Host.cs','src\\Bridge.cs src\\CatalogNetwork.cs src\\DesktopCatalogRoutes.cs src\\NativePlayerPipe.cs src\\TrailerPolicy.cs src\\TrailerSurface.cs src\\Host.cs');
+build=change(build,'src\\Bridge.cs src\\CatalogNetwork.cs src\\Host.cs','src\\Bridge.cs src\\CatalogNetwork.cs src\\DesktopCatalogRoutes.cs src\\NativePlayerPipe.cs src\\EpisodeVideoSurface.cs src\\TrailerPolicy.cs src\\TrailerSurface.cs src\\Host.cs');
 build=change(build,"$web=Get-Content web-files.json -Raw|ConvertFrom-Json",[
  "$playerFiles=Get-Content player-files.json -Raw|ConvertFrom-Json",
  "foreach($f in $playerFiles){",

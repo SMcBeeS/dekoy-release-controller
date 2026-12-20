@@ -1,0 +1,9 @@
+# Inline episode player (private staging experiment)
+
+The shared source base is hu-14hub/Dekoy main at 73c8be8b8bdf4f68b2ad88113959521730fc7991. The separate native source commit is bee77e63206c2a6ebba9ad83601354a728925a68 (also preserved as a source-only patch beside this note). The patch is not applied silently by release automation. Merge/review the public native changes separately; the private release preparer will reject a source tree that lacks the two embedded CLI modes.
+
+The Windows episode dialog now fills the Dekoy client window. The existing episode list drives title, synopsis, duration, artwork and source selection. Chromium emits a bounded normalized rectangle, not a native handle or executable/path. The WinForms owner inserts a child panel over only the reserved, fully visible region. Its HWND passes down privately via the host-owned Node process, which supplies the validated child launch argument. The player keeps the existing private media resolution, seeking, transport controls, subtitle behavior and queue. A floating standalone player remains available outside the embedded Windows app. Closing the episode page hides the surface and stops the session.
+
+Packaged WebView2 fixture checks select an episode, verify metadata/geometry and hide on close. The native synthetic fixtures cover both parent relationships, resizing, confinement, foreign HWND rejection and parent loss. The Windows setup and the production feed are not changed by this branch. The prior clean-VM upgrade and media redistribution gates still apply. No public repository, installer, signing or release changes were made.
+
+The updater validates its own reply envelope before accepting a sequence number. Native playback replies cannot overwrite update status, even when both bridges use the same numeric ID.

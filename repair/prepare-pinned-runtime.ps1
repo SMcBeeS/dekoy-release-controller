@@ -2,6 +2,12 @@ param([Parameter(Mandatory)][string]$Source,[Parameter(Mandatory)][string]$Outpu
 $ErrorActionPreference='Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7 is required' }
 $src=(Resolve-Path -LiteralPath $Source).Path
+$requiredMain=Join-Path $src 'native\DekoyPlayer\main.cpp'
+if(!(Test-Path -LiteralPath $requiredMain -PathType Leaf)){throw 'Native player entry point missing'}
+$nativeMain=[IO.File]::ReadAllText($requiredMain)
+if(!$nativeMain.Contains('L"--bridge-embedded"') -or !$nativeMain.Contains('L"--bridge-source-embedded"')){
+ throw 'Native player must include the reviewed embedded bootstrap before building this private host'
+}
 if(Test-Path -LiteralPath $Output){throw 'Use a fresh private runtime input directory'}
 New-Item -ItemType Directory -Path $Output | Out-Null
 $out=(Resolve-Path -LiteralPath $Output).Path

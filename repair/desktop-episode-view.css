@@ -1,0 +1,16 @@
+/* Desktop-only watch view; the site's normal episode browser stays unchanged. */
+dialog:has(.dekoy-watch-view){
+  inset:0; margin:0; width:100%; max-width:none; height:100%; max-height:none;
+  border-radius:0; overscroll-behavior:contain;
+}
+.dekoy-watch-view{min-height:100%; padding-top:clamp(58px,8vh,82px)}
+.dekoy-watch-view .ep-art{opacity:.34}
+.dekoy-watch-view .ep-copy{min-height:0; padding-top:clamp(20px,4vh,42px); padding-bottom:18px}
+.dekoy-video-slot{
+  display:grid; place-items:center; background:#000; color:#d5d5d5;
+  width:min(calc(100% - 2 * var(--edge)), calc(70dvh * 16 / 9), 1450px);
+  aspect-ratio:16/9; margin:0 auto;
+  outline:1px solid #ffffff28;
+}
+.local-player .dekoy-video-slot{width:100%;max-height:44vh;margin:12px 0}
+.dekoy-video-slot > span{max-width:32ch;text-align:center;padding:12px; margin:0;font-size:14px}
