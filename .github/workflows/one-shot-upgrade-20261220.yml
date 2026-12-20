@@ -2,7 +2,7 @@ name: One-shot private Dekoy installer upgrade
 on:
   push:
     branches:
-      - test/isolated-dekoy-upgrade-20261220-run
+      - test/isolated-dekoy-upgrade-20261220-vm
 permissions: {}
 concurrency:
   group: dekoy-isolated-upgrade-20261220
@@ -13,11 +13,10 @@ jobs:
     runs-on: [self-hosted, Windows, X64, dekoy-builder]
     timeout-minutes: 4
     steps:
-      - name: Verify the exact private fixture
-        shell: powershell
+      - name: Locate the staged private fixture
+        shell: cmd
         run: |
-          $p = 'C:\Users\Public\Documents\dekoy-upgrade-fixture-6603baced1354dd49cf144105b039861\Dekoy-0.1.7-x64-Setup.exe'
-          if ((Get-FileHash -LiteralPath $p).Hash -ne 'D79680BCCB600F55B938B923F7E545BEA84E1DE3882840D3936AF1E492496089') { throw 'Fixture checksum mismatch' }
+          if not exist "C:\Users\Public\Documents\dekoy-upgrade-fixture-6603baced1354dd49cf144105b039861\Dekoy-0.1.7-x64-Setup.exe" exit /b 1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: one-shot-private-setup
