@@ -1,0 +1,91 @@
+name: One-shot private Dekoy installer upgrade
+on:
+  push:
+    branches:
+      - test/isolated-dekoy-upgrade-v017-fixed-run
+permissions: {}
+concurrency:
+  group: dekoy-isolated-upgrade-20261220
+  cancel-in-progress: false
+jobs:
+  transfer:
+    if: github.repository == 'SMcBeeS/dekoy-release-controller' && github.event.created == true
+    runs-on: [self-hosted, Windows, X64, dekoy-builder]
+    timeout-minutes: 4
+    steps:
+      - name: Locate the staged private fixture
+        shell: cmd
+        run: |
+          if not exist "C:\Users\Public\Documents\dekoy-upgrade-fixture-4550c7e365b147a5970342155e97ded9\Dekoy-0.1.7-x64-Setup.exe" exit /b 1
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: one-shot-private-setup
+          path: C:\Users\Public\Documents\dekoy-upgrade-fixture-4550c7e365b147a5970342155e97ded9\Dekoy-0.1.7-x64-Setup.exe
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  upgrade:
+    needs: transfer
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: one-shot-private-setup
+      - name: Install signed baseline, upgrade in place, verify relaunch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'SMcBeeS/dekoy-release-controller') { throw 'Not disposable' }
+          $install = Join-Path $env:LOCALAPPDATA 'Programs\Dekoy'
+          $profile = Join-Path $env:APPDATA 'Vela\WebView2'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Dekoy.lnk'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\aeb2e42b-996a-515d-b87d-e5f91c105de2'
+          $exe = Join-Path $install 'Vela.exe'
+          if ((Test-Path $key) -or (Test-Path $install) -or (Test-Path $profile) -or (Test-Path $shortcut)) { throw 'Runner already has Dekoy state' }
+          $new = Join-Path $env:GITHUB_WORKSPACE 'Dekoy-0.1.7-x64-Setup.exe'
+          $old = Join-Path $env:RUNNER_TEMP 'Dekoy-0.1.6-x64-Setup.exe'
+          Invoke-WebRequest -TimeoutSec 55 -Uri 'https://github.com/hu-14hub/Dekoy/releases/download/v0.1.6/Dekoy-0.1.6-x64-Setup.exe' -OutFile $old
+          if ((Get-FileHash -LiteralPath $old).Hash -ne 'B49092C2D9CC5BD0C646D6A9CD82906C2B54CA49BA607600B6FB9BD557DC3366') { throw 'Baseline checksum mismatch' }
+          if ((Get-FileHash -LiteralPath $new).Hash -ne '77A71804BD8FEA2F335550940F71DCF23E0A506B3671CC3474EABCB5E3112FC9') { throw 'Candidate checksum mismatch' }
+          function Install([string]$which, [string]$version) {
+            $p = Start-Process -FilePath $which -ArgumentList '/S' -WindowStyle Hidden -PassThru
+            if (-not $p.WaitForExit(55000)) { throw "Installer timeout: $version" }
+            if ($p.ExitCode -ne 0) { throw "Installer $version exit $($p.ExitCode)" }
+            $rec = Get-ItemProperty -LiteralPath $key
+            if ($rec.DisplayVersion -ne $version -or $rec.InstallLocation -ne $install -or -not (Test-Path -LiteralPath $exe)) { throw "Registered installation mismatch: $version" }
+            if (-not (Test-Path -LiteralPath $shortcut)) { throw "Missing Start menu shortcut: $version" }
+            $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+            if ($link.TargetPath -ne $exe) { throw "Wrong Start menu shortcut target: $version" }
+            Write-Host "PASS: setup $version installed at expected location and registered its shortcut"
+          }
+          function WaitForApp([string]$version) {
+            for ($i=0; $i -lt 35; $i++) {
+              $app = Get-Process -Name Vela -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($app -and (Test-Path -LiteralPath (Join-Path $profile 'EBWebView\Default\Local Storage\leveldb\CURRENT'))) {
+                Write-Host "PASS: $version opened a window and initialized its WebView2 storage"
+                return $app
+              }
+              Start-Sleep -Seconds 1
+            }
+            $errorMarker=Join-Path $env:LOCALAPPDATA 'Dekoy.error'
+            if(Test-Path -LiteralPath $errorMarker){ Write-Host ('Host error: ' + (Get-Content -LiteralPath $errorMarker -TotalCount 1)) }
+            $app = Get-Process -Name Vela -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Select-Object -First 1
+            $profileFile = Test-Path -LiteralPath (Join-Path $profile 'EBWebView\Default\Local Storage\leveldb\CURRENT')
+            Write-Host "AppProcess=$([bool]$app); Window=$([bool]($app -and $app.MainWindowHandle -ne 0)); Storage=$profileFile"
+            throw "No functioning $version window/profile on this runner"
+          }
+          Install $old '0.1.6'
+          $oldApp = WaitForApp '0.1.6'
+          $marker = Join-Path $profile 'fixture-retention.txt'
+          $nonce = [guid]::NewGuid().ToString()
+          [IO.File]::WriteAllText($marker, $nonce)
+          if (-not $oldApp.CloseMainWindow() -or -not $oldApp.WaitForExit(15000)) { throw 'Baseline did not shut down cleanly' }
+          Install $new '0.1.7'
+          $newApp = WaitForApp '0.1.7'
+          if (-not (Test-Path -LiteralPath (Join-Path $install 'DekoyPlayer.exe'))) { throw 'Bundled player absent after upgrade' }
+          if (-not (Test-Path -LiteralPath $marker) -or [IO.File]::ReadAllText($marker) -cne $nonce) { throw 'Baseline profile was not preserved' }
+          if (-not $newApp.CloseMainWindow() -or -not $newApp.WaitForExit(15000)) { throw 'Candidate did not shut down cleanly' }
+          Start-Process -FilePath $shortcut -WindowStyle Hidden
+          $null = WaitForApp '0.1.7 from Start menu shortcut'
+          Write-Host 'PASS: real in-place upgrade, synthetic profile retention, and Start menu relaunch'
